@@ -11,7 +11,7 @@ const STARTER_WANTS := [
 	["Blastoise ex|Blastoise", 1, "2", "s52cf5300ed1238"],
 	["Boss's Orders", 2, "Any", "s75a0edc44cf78d"],
 	["Corphish", 1, "4", "s6388c3644c34bf"],
-	["Cosmog", 1, "2", "sfe0100d421dd77"],
+	["Cosmog", 1, "4", "sfe0100d421dd77"],
 	["Croconaw", 1, "2", "s39b8eadf92f48f"],
 	["Drilbur", 1, "1", "s1b7992eff8a48d"],
 	["Electrike", 3, "1", "sa4d0b6884805bd"],
@@ -58,6 +58,7 @@ var wants: Array = []
 var deleted: Dictionary = {}
 var wants_deleted: Dictionary = {}
 var clock_max := 0
+var deck_home: Dictionary = {}
 var data_dir := ""
 
 
@@ -110,6 +111,9 @@ func _load() -> void:
 	else:
 		reset_wants(false)
 		save()
+	var dh: Variant = _read_json(_path("decks.json"))
+	if typeof(dh) == TYPE_DICTIONARY and typeof(dh.get("home")) == TYPE_DICTIONARY:
+		deck_home = dh["home"]
 	_scan_stamps()
 	_fix_energy_names()
 	AppLog.write("Loaded %d card entries and %d want entries from %s" % [cards.size(), wants.size(), data_dir])
@@ -153,6 +157,7 @@ func _write_json(p: String, data: Variant) -> void:
 func save() -> void:
 	_write_json(_path("collection.json"), {"version": 1, "cards": sorted_cards(), "deleted": deleted})
 	_write_json(_path("wants.json"), {"version": 1, "wants": wants, "deleted": wants_deleted})
+	_write_json(_path("decks.json"), {"version": 1, "home": deck_home})
 
 
 static func now_ms() -> int:
@@ -431,6 +436,40 @@ func remove_want(index: int) -> void:
 		notify()
 
 
+func apply_auto_wants(list: Array) -> Dictionary:
+	var keep: Dictionary = {}
+	for row in list:
+		keep[str(row["wid"])] = row
+	var added := 0
+	var updated := 0
+	var removed := 0
+	for i in range(wants.size() - 1, -1, -1):
+		var old: Dictionary = wants[i]
+		if bool(old.get("auto", false)) and not keep.has(str(old.get("wid", ""))):
+			wants_deleted[str(old["wid"])] = tick()
+			wants.remove_at(i)
+			removed += 1
+	var by_wid: Dictionary = {}
+	for item in wants:
+		by_wid[str(item.get("wid", ""))] = item
+	for row in list:
+		var wid := str(row["wid"])
+		if by_wid.has(wid):
+			var cur: Dictionary = by_wid[wid]
+			if int(cur["target"]) != int(row["target"]):
+				cur["target"] = int(row["target"])
+				_touch_want(cur)
+				updated += 1
+		else:
+			var fresh := {"name": str(row["name"]), "target": int(row["target"]), "deck": str(row["deck"]), "found": 0, "wid": wid, "auto": true}
+			_touch_want(fresh)
+			wants.append(fresh)
+			added += 1
+	_sort_wants()
+	notify()
+	return {"added": added, "updated": updated, "removed": removed}
+
+
 func reset_wants(emit := true) -> void:
 	for old in wants:
 		var old_wid := str(old.get("wid", ""))
@@ -564,7 +603,7 @@ func _card_record(key: String) -> Dictionary:
 
 func _want_record(w: Dictionary) -> Dictionary:
 	var e := {}
-	for f in ["wid", "name", "target", "deck", "found", "u"]:
+	for f in ["wid", "name", "target", "deck", "found", "u", "auto"]:
 		if w.has(f):
 			e[f] = w[f]
 	return e
@@ -686,7 +725,7 @@ func merge_remote(remote: Variant) -> Dictionary:
 				if not by_wid.has(wid):
 					wants.append(w)
 					by_wid[wid] = w
-				for f in ["name", "target", "deck", "found"]:
+				for f in ["name", "target", "deck", "found", "auto"]:
 					if rec.has(f):
 						w[f] = rec[f]
 				w["wid"] = wid

@@ -8,6 +8,7 @@ const Header = preload("res://scripts/header.gd")
 const Sync = preload("res://scripts/sync.gd")
 const Binder = preload("res://scripts/binder.gd")
 const DexTheme = preload("res://scripts/dex_theme.gd")
+const Planner = preload("res://scripts/deck_planner.gd")
 
 const TYPES := ["Grass", "Fire", "Water", "Lightning", "Psychic", "Fighting", "Darkness", "Metal", "Fairy", "Dragon", "Colorless"]
 const TYPE_COLORS := {
@@ -91,6 +92,8 @@ var want_sort_col := 1
 var want_sort_asc := true
 
 var want_tree: Tree
+var deck_box: VBoxContainer
+var deck_plan: Dictionary = {}
 var want_progress: Label
 var want_hide: CheckBox
 var want_name: LineEdit
@@ -277,7 +280,7 @@ func _build_ui() -> void:
 	tab_row.add_theme_constant_override("separation", 4 if phone else 10)
 	col.add_child(tab_row)
 	var group := ButtonGroup.new()
-	var names := ["BINDER", "MY CARDS", "ADD CARDS", "WANT LIST"]
+	var names := ["BINDER", "MY CARDS", "ADD CARDS", "WANT LIST", "DECKS"]
 	for i in names.size():
 		var b := Button.new()
 		b.text = names[i]
@@ -320,7 +323,7 @@ func _build_ui() -> void:
 	binder.types = TYPES
 	binder.type_colors = TYPE_COLORS
 	binder.phone = phone
-	pages = [binder, _build_collection_page(), _build_add_page(), _build_want_page()]
+	pages = [binder, _build_collection_page(), _build_add_page(), _build_want_page(), _build_deck_page()]
 	for p in pages:
 		screen.add_child(p)
 
@@ -1304,6 +1307,78 @@ func _on_import() -> void:
 	paste_box.text = ""
 	import_label.text = "Imported %d cards from %d lines. They show a ? in MY CARDS until matched to a printing." % [total, items.size()]
 	_status("Imported %d cards." % total)
+
+
+func _build_deck_page() -> Control:
+	var page := VBoxContainer.new()
+	page.add_theme_constant_override("separation", 8)
+	var intro := _label("Sorts your Pokémon into the 4 decks so the weakest deck is as strong as possible, then lists what is missing.", 14, TEXT_DIM)
+	intro.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	page.add_child(intro)
+	var scroll := ScrollContainer.new()
+	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	page.add_child(scroll)
+	deck_box = VBoxContainer.new()
+	deck_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	deck_box.add_theme_constant_override("separation", 6)
+	scroll.add_child(deck_box)
+	var act := HBoxContainer.new()
+	act.add_theme_constant_override("separation", 8)
+	page.add_child(act)
+	var plan_btn := _button("PLAN DECKS", _on_plan_decks)
+	plan_btn.custom_minimum_size = Vector2(0, 44)
+	plan_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	act.add_child(plan_btn)
+	var apply_btn := _button("USE THIS PLAN", _on_apply_plan)
+	apply_btn.custom_minimum_size = Vector2(0, 44)
+	apply_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	act.add_child(apply_btn)
+	return page
+
+
+func _on_plan_decks() -> void:
+	var cfg := Planner.default_config()
+	deck_plan = Planner.plan(store.cards.values(), store.wants, store.deck_home, cfg)
+	for ch in deck_box.get_children():
+		ch.queue_free()
+	var undone := 0
+	for c in store.cards.values():
+		if c.get("matched", false) and str(c.get("category", "")) == "":
+			undone += 1
+	if undone > 0:
+		var warn := _label("%d cards have no details yet (the card database could not be reached). They are left out until their details load." % undone, 14, ACCENT)
+		warn.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		deck_box.add_child(warn)
+	for d in deck_plan["decks"]:
+		var head := "DECK %s  %s  %s" % [d["id"], " + ".join(d["types"]), "READY" if d["ok"] else "NEEDS WORK"]
+		deck_box.add_child(_label(head, 16 if phone else 18, ACCENT if d["ok"] else Color.WHITE))
+		var body := "%d Pokémon (%d Basic), first-hand Basic chance %d%%, %d Energy, %d Trainers.\n%s" % [
+			d["playable"], d["basics"], int(float(d["opening"]) * 100.0), d["energy_have"], d["trainer_have"],
+			", ".join(PackedStringArray(d["lines"]))]
+		if not d["ok"]:
+			body += "\nNeeds: " + "; ".join(PackedStringArray(d["problems"]))
+		var lab := _label(body, 13 if phone else 15, TEXT)
+		lab.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		deck_box.add_child(lab)
+	var moved: Array = deck_plan["moved"]
+	var foot := "%d cards would be added to the want list. %d Pokémon lines would change decks." % [deck_plan["wants"].size(), moved.size()]
+	var foot_label := _label(foot, 14, TEXT_DIM)
+	foot_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	deck_box.add_child(foot_label)
+
+
+func _on_apply_plan() -> void:
+	if deck_plan.is_empty():
+		_notice("Tap PLAN DECKS first to see the plan.")
+		return
+	_confirm("Save this deck plan and update the automatic part of the want list? Cards you added to the want list yourself are not touched.", _apply_plan)
+
+
+func _apply_plan() -> void:
+	store.deck_home = deck_plan["where"]
+	var res: Dictionary = store.apply_auto_wants(deck_plan["wants"])
+	_notice("Want list updated: %d added, %d changed, %d removed." % [res["added"], res["updated"], res["removed"]])
 
 
 func _build_want_page() -> Control:
