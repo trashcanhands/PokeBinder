@@ -59,6 +59,8 @@ var deleted: Dictionary = {}
 var wants_deleted: Dictionary = {}
 var clock_max := 0
 var deck_home: Dictionary = {}
+var adopted: bool = false
+var deck_types: Dictionary = {}
 var data_dir := ""
 
 
@@ -114,6 +116,9 @@ func _load() -> void:
 	var dh: Variant = _read_json(_path("decks.json"))
 	if typeof(dh) == TYPE_DICTIONARY and typeof(dh.get("home")) == TYPE_DICTIONARY:
 		deck_home = dh["home"]
+		adopted = bool(dh.get("adopted", false))
+		if typeof(dh.get("types")) == TYPE_DICTIONARY:
+			deck_types = dh["types"]
 	_scan_stamps()
 	_fix_energy_names()
 	AppLog.write("Loaded %d card entries and %d want entries from %s" % [cards.size(), wants.size(), data_dir])
@@ -157,7 +162,7 @@ func _write_json(p: String, data: Variant) -> void:
 func save() -> void:
 	_write_json(_path("collection.json"), {"version": 1, "cards": sorted_cards(), "deleted": deleted})
 	_write_json(_path("wants.json"), {"version": 1, "wants": wants, "deleted": wants_deleted})
-	_write_json(_path("decks.json"), {"version": 1, "home": deck_home})
+	_write_json(_path("decks.json"), {"version": 1, "home": deck_home, "adopted": adopted, "types": deck_types})
 
 
 static func now_ms() -> int:
@@ -436,7 +441,16 @@ func remove_want(index: int) -> void:
 		notify()
 
 
-func apply_auto_wants(list: Array) -> Dictionary:
+func plan_adopted() -> bool:
+	if adopted:
+		return true
+	for item in wants:
+		if bool(item.get("auto", false)):
+			return true
+	return false
+
+
+func apply_auto_wants(list: Array, adopt_all: bool = false) -> Dictionary:
 	var keep: Dictionary = {}
 	for row in list:
 		keep[str(row["wid"])] = row
@@ -445,7 +459,7 @@ func apply_auto_wants(list: Array) -> Dictionary:
 	var removed := 0
 	for i in range(wants.size() - 1, -1, -1):
 		var old: Dictionary = wants[i]
-		if bool(old.get("auto", false)) and not keep.has(str(old.get("wid", ""))):
+		if (adopt_all or bool(old.get("auto", false))) and not keep.has(str(old.get("wid", ""))):
 			wants_deleted[str(old["wid"])] = tick()
 			wants.remove_at(i)
 			removed += 1
@@ -465,12 +479,14 @@ func apply_auto_wants(list: Array) -> Dictionary:
 			_touch_want(fresh)
 			wants.append(fresh)
 			added += 1
+	adopted = true
 	_sort_wants()
 	notify()
 	return {"added": added, "updated": updated, "removed": removed}
 
 
 func reset_wants(emit := true) -> void:
+	adopted = false
 	for old in wants:
 		var old_wid := str(old.get("wid", ""))
 		if old_wid != "":

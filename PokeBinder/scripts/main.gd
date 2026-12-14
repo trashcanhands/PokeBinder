@@ -9,6 +9,7 @@ const Sync = preload("res://scripts/sync.gd")
 const Binder = preload("res://scripts/binder.gd")
 const DexTheme = preload("res://scripts/dex_theme.gd")
 const Planner = preload("res://scripts/deck_planner.gd")
+const Builder = preload("res://scripts/deck_builder.gd")
 
 const TYPES := ["Grass", "Fire", "Water", "Lightning", "Psychic", "Fighting", "Darkness", "Metal", "Fairy", "Dragon", "Colorless"]
 const TYPE_COLORS := {
@@ -94,6 +95,7 @@ var want_sort_asc := true
 var want_tree: Tree
 var deck_box: VBoxContainer
 var deck_plan: Dictionary = {}
+var deck_lists: Array = []
 var want_progress: Label
 var want_hide: CheckBox
 var want_name: LineEdit
@@ -1312,7 +1314,7 @@ func _on_import() -> void:
 func _build_deck_page() -> Control:
 	var page := VBoxContainer.new()
 	page.add_theme_constant_override("separation", 8)
-	var intro := _label("Sorts your Pokémon into the 4 decks so the weakest deck is as strong as possible, then lists what is missing.", 14, TEXT_DIM)
+	var intro := _label("Picks the types for 3 decks (no more than 2 each) and sorts your Pokémon into them so the weakest deck is as strong as possible, builds a 40-card list for each, and lists what is missing.", 14, TEXT_DIM)
 	intro.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	page.add_child(intro)
 	var scroll := ScrollContainer.new()
@@ -1330,6 +1332,10 @@ func _build_deck_page() -> Control:
 	plan_btn.custom_minimum_size = Vector2(0, 44)
 	plan_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	act.add_child(plan_btn)
+	var copy_lists := _button("COPY LISTS", _on_copy_lists)
+	copy_lists.custom_minimum_size = Vector2(0, 44)
+	copy_lists.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	act.add_child(copy_lists)
 	var apply_btn := _button("USE THIS PLAN", _on_apply_plan)
 	apply_btn.custom_minimum_size = Vector2(0, 44)
 	apply_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -1339,7 +1345,12 @@ func _build_deck_page() -> Control:
 
 func _on_plan_decks() -> void:
 	var cfg := Planner.default_config()
-	deck_plan = Planner.plan(store.cards.values(), store.wants, store.deck_home, cfg)
+	var first_plan: bool = not store.plan_adopted()
+	var basis: Array = []
+	if not first_plan:
+		basis = store.wants
+	deck_plan = Planner.plan(store.cards.values(), basis, store.deck_home, cfg, store.deck_types)
+	deck_plan["first"] = first_plan
 	for ch in deck_box.get_children():
 		ch.queue_free()
 	var undone := 0
@@ -1351,7 +1362,10 @@ func _on_plan_decks() -> void:
 		warn.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		deck_box.add_child(warn)
 	for d in deck_plan["decks"]:
-		var head := "DECK %s  %s  %s" % [d["id"], " + ".join(d["types"]), "READY" if d["ok"] else "NEEDS WORK"]
+		var type_text: String = " + ".join(PackedStringArray(d["types"]))
+		if type_text == "":
+			type_text = "Colorless only"
+		var head := "DECK %s  %s  %s" % [d["id"], type_text, "READY" if d["ok"] else "NEEDS WORK"]
 		deck_box.add_child(_label(head, 16 if phone else 18, ACCENT if d["ok"] else Color.WHITE))
 		var body := "%d Pokémon (%d Basic), first-hand Basic chance %d%%, %d Energy, %d Trainers.\n%s" % [
 			d["playable"], d["basics"], int(float(d["opening"]) * 100.0), d["energy_have"], d["trainer_have"],
@@ -1361,24 +1375,75 @@ func _on_plan_decks() -> void:
 		var lab := _label(body, 13 if phone else 15, TEXT)
 		lab.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		deck_box.add_child(lab)
+	deck_lists = Builder.build(store.cards.values(), deck_plan, cfg)
+	deck_plan["wants"] = Builder.wants(deck_lists, deck_plan, store.cards.values(), basis, cfg)
+	for dl in deck_lists:
+		var lh := "DECK %s LIST: %d of %d cards, %d Pokémon (%d Basic), %d Energy, %d Trainers" % [dl["id"], dl["total"], int(cfg["deck_size"]), dl["n_pokemon"], dl["n_basics"], dl["n_energy"], dl["n_trainers"]]
+		deck_box.add_child(_label(lh, 15 if phone else 16, ACCENT))
+		var rows: PackedStringArray = PackedStringArray()
+		for sect in ["pokemon", "energy", "trainers"]:
+			for r in dl[sect]:
+				rows.append("%d %s" % [r["qty"], r["name"]])
+		var ll := _label("\n".join(rows), 13 if phone else 14, TEXT)
+		ll.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		deck_box.add_child(ll)
 	var moved: Array = deck_plan["moved"]
-	var foot := "%d cards would be added to the want list. %d Pokémon lines would change decks." % [deck_plan["wants"].size(), moved.size()]
+	var unused: Dictionary = deck_plan["unused"]
+	if int(unused["lines"]) > 0:
+		var left_out := _label("Left out of every deck: %d Pokémon (%s)." % [int(unused["playable"]), ", ".join(PackedStringArray(unused["types"]))], 14, TEXT_DIM)
+		left_out.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		deck_box.add_child(left_out)
+	var now_count := 0
+	for w in store.wants:
+		now_count += int(w["target"])
+	var need_count := 0
+	for w in deck_plan["wants"]:
+		need_count += int(w["target"])
+	var foot := "These lists need %d more cards (%d on the want list now). USE THIS PLAN makes the want list match: %d cards. %d Pokémon lines would change decks." % [need_count, now_count, need_count, moved.size()]
+	if first_plan:
+		foot += " This is the first plan, so it replaces the whole starter want list."
+	else:
+		foot += " Cards you added yourself stay."
+	var want_names: PackedStringArray = PackedStringArray()
+	for w in deck_plan["wants"]:
+		want_names.append("%d %s (deck %s)" % [int(w["target"]), w["name"], w["deck"]])
+	if want_names.is_empty():
+		foot += " Nothing is missing, so the want list will be empty."
+	else:
+		foot += " Wanted: " + ", ".join(want_names) + "."
 	var foot_label := _label(foot, 14, TEXT_DIM)
 	foot_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	deck_box.add_child(foot_label)
+
+
+func _on_copy_lists() -> void:
+	if deck_lists.is_empty():
+		_notice("Tap PLAN DECKS first to build the deck lists.")
+		return
+	DisplayServer.clipboard_set(Builder.to_text(deck_lists, Planner.default_config()))
+	_notice("Deck lists copied. Paste them into Notepad or a message.")
 
 
 func _on_apply_plan() -> void:
 	if deck_plan.is_empty():
 		_notice("Tap PLAN DECKS first to see the plan.")
 		return
-	_confirm("Save this deck plan and update the automatic part of the want list? Cards you added to the want list yourself are not touched.", _apply_plan)
+	if bool(deck_plan.get("first", false)) != not store.plan_adopted():
+		_notice("The want list changed since you planned. Tap PLAN DECKS again.")
+		return
+	if bool(deck_plan.get("first", false)):
+		_confirm("Replace the whole want list with the cards this plan needs? The starter list is removed, including any found counts. After this, only cards you add yourself are kept when the plan changes.", _apply_plan)
+	else:
+		_confirm("Update the want list to match this plan? Cards from earlier plans that are no longer needed are removed, even if some were found. Cards you added yourself stay.", _apply_plan)
 
 
 func _apply_plan() -> void:
 	store.deck_home = deck_plan["where"]
-	var res: Dictionary = store.apply_auto_wants(deck_plan["wants"])
-	_notice("Want list updated: %d added, %d changed, %d removed." % [res["added"], res["updated"], res["removed"]])
+	store.deck_types = deck_plan["types"]
+	var res: Dictionary = store.apply_auto_wants(deck_plan["wants"], bool(deck_plan.get("first", false)))
+	deck_plan = {}
+	_refresh_wants()
+	_notice("Want list updated: %d added, %d changed, %d removed. It now has %d cards on it." % [res["added"], res["updated"], res["removed"], store.wants.size()])
 
 
 func _build_want_page() -> Control:
@@ -1414,7 +1479,7 @@ func _build_want_page() -> Control:
 	want_tree.item_selected.connect(_on_want_selected)
 	page.add_child(want_tree)
 	_thumb_scroll(want_tree)
-	var want_help := _label("Tap a card, then +1 FOUND when you get one. Double-tap to look it up." if phone else "Click a card, then +1 FOUND when you get one. Adding a card in ADD CARDS ticks it off too. Double-click to look it up.", 14, TEXT_DIM)
+	var want_help := _label("Tap a card, then +1 FOUND when you get one. Double-tap to look it up. Yellow + marks cards you added yourself; the rest follow the deck plan." if phone else "Click a card, then +1 FOUND when you get one. Adding a card in ADD CARDS ticks it off too. Double-click to look it up. Yellow + marks cards you added yourself; the rest follow the deck plan.", 14, TEXT_DIM)
 	want_help.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	page.add_child(want_help)
 
@@ -1433,7 +1498,7 @@ func _build_want_page() -> Control:
 		var spacer := Control.new()
 		spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		act.add_child(spacer)
-	act.add_child(_button("RESET" if phone else "RESET LIST", func() -> void: _confirm("Replace the want list with the starter list from the deck plan?", store.reset_wants)))
+	act.add_child(_button("RESET" if phone else "RESET LIST", func() -> void: _confirm("Replace the want list with the original starter list? Tap PLAN DECKS afterwards to rebuild it from the deck plan.", store.reset_wants)))
 
 	var row := HBoxContainer.new()
 	row.add_theme_constant_override("separation", 8)
@@ -1472,6 +1537,7 @@ func _refresh_wants() -> void:
 	var need_total := 0
 	var have_total := 0
 	var rows: Array = []
+	var marks: bool = store.plan_adopted()
 	for i in store.wants.size():
 		var w: Dictionary = store.wants[i]
 		var have := store.want_have(w)
@@ -1483,7 +1549,7 @@ func _refresh_wants() -> void:
 		have_total += mini(have, target)
 		if want_hide.button_pressed and done:
 			continue
-		rows.append({"i": i, "name": str(w["name"]), "have": have, "target": target, "done": done, "deck": str(w.get("deck", ""))})
+		rows.append({"i": i, "name": str(w["name"]), "have": have, "target": target, "done": done, "deck": str(w.get("deck", "")), "auto": bool(w.get("auto", false))})
 	rows.sort_custom(_want_less)
 	var keep_want: TreeItem = null
 	for row in rows:
@@ -1494,7 +1560,11 @@ func _refresh_wants() -> void:
 		if phone:
 			it.set_custom_font_size(0, 12)
 		it.set_custom_color(0, ACCENT)
-		it.set_text(1, str(row["name"]).replace("|", " / "))
+		var shown: String = str(row["name"]).replace("|", " / ")
+		if marks and not bool(row["auto"]):
+			shown = "+ " + shown
+			it.set_custom_color(1, ACCENT)
+		it.set_text(1, shown)
 		it.set_text(2, str(row["have"]))
 		it.set_text(3, str(row["target"]))
 		it.set_text(4, str(row["deck"]))
